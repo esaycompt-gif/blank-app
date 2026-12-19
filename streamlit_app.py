@@ -1,182 +1,301 @@
 import streamlit as st
-import streamlit.components.v1 as components
+import requests
+import re
+import urllib.parse
 
-st.set_page_config(page_title="NEON RUNNER - 15 Niveaux", layout="centered")
-st.title("🎮 NEON RUNNER : Le Labyrinthe")
+# =====================================
+# CONFIGURATION
+# =====================================
 
-# Le jeu graphique en HTML/JS/Canvas
-game_html = """
-<!DOCTYPE html>
-<html>
-<head>
-<style>
-  body { margin: 0; background: #0a0a12; display: flex; flex-direction: column; align-items: center; font-family: monospace; color: white; }
-  canvas { border: 2px solid #00ffcc; border-radius: 10px; box-shadow: 0 0 20px #00ffcc55; background: #05050a; max-width: 100%; touch-action: none; }
-  #hud { margin: 10px; font-size: 18px; display: flex; gap: 20px; }
-  #controls { display: flex; gap: 15px; margin-bottom: 10px; }
-  button { padding: 15px 25px; font-size: 18px; background: #00ffcc22; color: #00ffcc; border: 2px solid #00ffcc; border-radius: 8px; cursor: pointer; }
-  button:active { background: #00ffcc; color: black; }
-</style>
-</head>
-<body>
+st.set_page_config(
+    page_title="HERVE AI",
+    page_icon="🤖",
+    layout="centered",
+    initial_sidebar_state="collapsed",
+)
 
-<div id="hud">
-  <span>Niveau: <b id="level">1</b>/15</span>
-  <span>Vies: <b id="lives">❤️❤️❤️</b></span>
-  <span>Score: <b id="score">0</b></span>
-</div>
+def get_secret(name, default=""):
+    try:
+        return st.secrets[name]
+    except Exception:
+        return default
 
-<canvas id="game" width="320" height="480"></canvas>
+FISH_API_KEY = get_secret("FISH_API_KEY", "")
+OPENROUTER_API_KEY = get_secret("OPENROUTER_API_KEY", "")
+FISH_MODEL = get_secret("FISH_MODEL", "s3-pro-free")
+OPENROUTER_MODEL = get_secret("OPENROUTER_MODEL", "openrouter/free")
+VOICE_ID = get_secret("VOICE_ID", "")
+WA_NUMBER = get_secret("WA_NUMBER", "243810416292")
 
-<div id="controls">
-  <button onclick="move(-1,0)">◀</button>
-  <button onclick="move(0,-1)">▲</button>
-  <button onclick="move(0,1)">▼</button>
-  <button onclick="move(1,0)">▶</button>
-</div>
+SYSTEM_PROMPT = (
+    "Tu es HERVE AI, un assistant intelligent personnel. "
+    "Tu parles toujours en français, sauf demande contraire. "
+    "Tu es poli, intelligent, pédagogique et naturel. "
+    "Tes réponses sont claires et faciles à comprendre. "
+    "Tu aides en informatique, programmation, technologie "
+    "et dans la vie quotidienne. "
+    "Évite les réponses inutilement longues."
+)
 
-<script>
-const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d");
+MAX_HISTORY = 20
 
-let level = 1;
-let lives = 3;
-let score = 0;
-let player = { x: 30, y: 30, r: 12 };
-let goal = { x: 270, y: 420, r: 15 };
-let enemies = [];
-let keys = {};
+# =====================================
+# STYLE
+# =====================================
 
-// Génération de 15 niveaux avec des ennemis mobiles
-function initLevel(lvl) {
-  player.x = 30; player.y = 30;
-  enemies = [];
-  let speed = 0.5 + (lvl * 0.2);
-  let count = 1 + Math.floor(lvl / 2);
-  
-  // Position cible aléatoire
-  goal.x = 50 + Math.random() * 220;
-  goal.y = 80 + Math.random() * 350;
-
-  // Création des ennemis (boules rouges mobiles)
-  for (let i = 0; i < count; i++) {
-    enemies.push({
-      x: 80 + Math.random() * 180,
-      y: 80 + Math.random() * 300,
-      r: 10 + Math.random() * 8,
-      vx: (Math.random() - 0.5) * speed * 4,
-      vy: (Math.random() - 0.5) * speed * 4
-    });
-  }
-  updateHUD();
-}
-
-function updateHUD() {
-  document.getElementById("level").innerText = level;
-  document.getElementById("score").innerText = score;
-  document.getElementById("lives").innerText = "❤️".repeat(lives);
-}
-
-function move(dx, dy) {
-  player.x += dx * 35;
-  player.y += dy * 35;
-  checkCollisions();
-}
-
-// Contrôles clavier
-window.addEventListener("keydown", e => {
-  if (e.key === "ArrowLeft") move(-1, 0);
-  if (e.key === "ArrowRight") move(1, 0);
-  if (e.key === "ArrowUp") move(0, -1);
-  if (e.key === "ArrowDown") move(0, 1);
-});
-
-// Collisions
-function checkCollisions() {
-  // Bords
-  player.x = Math.max(15, Math.min(canvas.width - 15, player.x));
-  player.y = Math.max(15, Math.min(canvas.height - 15, player.y));
-
-  // Ennemis
-  for (let e of enemies) {
-    let dist = Math.hypot(player.x - e.x, player.y - e.y);
-    if (dist < player.r + e.r) {
-      lives--;
-      if (lives <= 0) {
-        alert("💀 GAME OVER ! Score final : " + score);
-        level = 1; lives = 3; score = 0;
-      } else {
-        player.x = 30; player.y = 30;
-      }
-      initLevel(level);
-      return;
+st.markdown(
+    """
+    <style>
+    .stApp { background: #0f171c; color: #e6eef1; }
+    .hero {
+        display: flex; align-items: center; gap: 12px;
+        padding: 10px 4px 16px;
     }
-  }
-
-  // Objectif
-  let distGoal = Math.hypot(player.x - goal.x, player.y - goal.y);
-  if (distGoal < player.r + goal.r) {
-    score += 100 * level;
-    level++;
-    if (level > 15) {
-      alert("🏆 FÉLICITATIONS ! Vous avez terminé les 15 niveaux ! Score : " + score);
-      level = 1; lives = 3; score = 0;
+    .hero .logo {
+        width: 40px; height: 40px; border-radius: 12px;
+        background: #3fb6c4; color: #06242a;
+        display: flex; align-items: center; justify-content: center;
+        font-weight: 700; font-size: 18px;
     }
-    initLevel(level);
-  }
-}
+    .hero h1 { margin: 0; font-size: 18px; }
+    .hero p { margin: 0; font-size: 12px; color: #8d9fa9; }
+    .bubble-user {
+        background: #1d6f7b; color: #fff;
+        padding: 10px 14px; border-radius: 16px 16px 4px 16px;
+        margin: 6px 0; max-width: 85%; margin-left: auto;
+        white-space: pre-wrap;
+    }
+    .bubble-ai {
+        background: #18232a; color: #e6eef1;
+        border: 1px solid #263640;
+        padding: 10px 14px; border-radius: 16px 16px 16px 4px;
+        margin: 6px 0; max-width: 90%;
+        white-space: pre-wrap;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-// Boucle de jeu graphique
-function update() {
-  for (let e of enemies) {
-    e.x += e.vx; e.y += e.vy;
-    if (e.x < e.r || e.x > canvas.width - e.r) e.vx *= -1;
-    if (e.y < e.r || e.y > canvas.height - e.r) e.vy *= -1;
-  }
+# =====================================
+# ETAT
+# =====================================
 
-  // Dessin
-  ctx.fillStyle = "#05050a";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+if "messages" not in st.session_state:
+    st.session_state.messages = []
 
-  // Grille néon
-  ctx.strokeStyle = "#1a1a2e";
-  ctx.lineWidth = 1;
-  for(let i=0; i<canvas.width; i+=32) { ctx.beginPath(); ctx.moveTo(i,0); ctx.lineTo(i,canvas.height); ctx.stroke(); }
-  for(let j=0; j<canvas.height; j+=32) { ctx.beginPath(); ctx.moveTo(0,j); ctx.lineTo(canvas.width,j); ctx.stroke(); }
+if "input_key" not in st.session_state:
+    st.session_state.input_key = 0
 
-  // Objectif (Portail vert)
-  ctx.beginPath();
-  ctx.arc(goal.x, goal.y, goal.r, 0, Math.PI*2);
-  ctx.fillStyle = "#00ff88";
-  ctx.shadowColor = "#00ff88";
-  ctx.shadowBlur = 20;
-  ctx.fill();
+# =====================================
+# EN-TETE
+# =====================================
 
-  // Ennemis (Rouge)
-  ctx.shadowColor = "#ff0055";
-  for (let e of enemies) {
-    ctx.beginPath();
-    ctx.arc(e.x, e.y, e.r, 0, Math.PI*2);
-    ctx.fillStyle = "#ff0055";
-    ctx.fill();
-  }
+st.markdown(
+    """
+    <div class="hero">
+        <div class="logo">H</div>
+        <div>
+            <h1>HERVE AI</h1>
+            <p>Assistant intelligent en français</p>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
-  // Joueur (Cyan)
-  ctx.beginPath();
-  ctx.arc(player.x, player.y, player.r, 0, Math.PI*2);
-  ctx.fillStyle = "#00ffcc";
-  ctx.shadowColor = "#00ffcc";
-  ctx.fill();
-  ctx.shadowBlur = 0;
+# =====================================
+# SIDEBAR
+# =====================================
 
-  requestAnimationFrame(update);
-}
+with st.sidebar:
+    st.header("Réglages")
+    if not OPENROUTER_API_KEY.startswith("sk-or-"):
+        st.error("Ajoutez OPENROUTER_API_KEY dans les Secrets Streamlit.")
+    else:
+        st.success("Clé OpenRouter détectée.")
+    if FISH_API_KEY:
+        st.info("Voix Fish Audio activée.")
+    else:
+        st.info("Voix : navigateur (pas de clé Fish).")
 
-initLevel(1);
-update();
-</script>
-</body>
-</html>
-"""
+    if st.button("🗑️ Nouvelle conversation", use_container_width=True):
+        st.session_state.messages = []
+        st.rerun()
 
-components.html(game_html, height=720, scrolling=False)
+# =====================================
+# FONCTIONS
+# =====================================
+
+def esc(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+def format_markdown_to_html(text):
+    html = esc(text)
+    html = re.sub(
+        r"```(?:[\w+-]*\n)?([\s\S]*?)```",
+        lambda m: "<pre><code>" + m.group(1).rstrip("\n") + "</code></pre>",
+        html,
+    )
+    html = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", html)
+    html = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", html)
+    return html
+
+def plain_for_speech(text):
+    text = re.sub(r"```[\s\S]*?```", " (code) ", text)
+    text = re.sub(r"[*_`#>~]", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+def whatsapp_link(text):
+    body = "HERVE AI :\n" + text
+    if len(body) > 1800:
+        body = body[:1800] + "…"
+    enc = urllib.parse.quote(body)
+    if WA_NUMBER:
+        num = re.sub(r"\D", "", WA_NUMBER).lstrip("00")
+        return f"https://wa.me/{num}?text={enc}"
+    return f"https://wa.me/?text={enc}"
+
+def speak_with_tts(text):
+    if not FISH_API_KEY:
+        return None
+    payload = {"text": plain_for_speech(text), "format": "mp3"}
+    if VOICE_ID:
+        payload["reference_id"] = VOICE_ID
+    try:
+        r = requests.post(
+            "https://api.fish.audio/v1/tts",
+            headers={
+                "Authorization": "Bearer " + FISH_API_KEY,
+                "Content-Type": "application/json",
+                "model": FISH_MODEL,
+            },
+            json=payload,
+            timeout=120,
+        )
+        if r.status_code == 200:
+            return r.content
+        return None
+    except Exception:
+        return None
+
+def render_message(msg):
+    role = msg["role"]
+    content = msg["content"]
+    if role == "user":
+        st.markdown(
+            f'<div class="bubble-user">{esc(content)}</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            f'<div class="bubble-ai">{format_markdown_to_html(content)}</div>',
+            unsafe_allow_html=True,
+        )
+        col1, col2, col3 = st.columns([1, 1, 1])
+        with col1:
+            audio = st.session_state.get(f"audio_{msg.get('id')}")
+            if audio:
+                st.audio(audio, format="audio/mpeg")
+        with col2:
+            st.link_button(
+                "📲 WhatsApp", whatsapp_link(content), use_container_width=True
+            )
+        with col3:
+            if st.button("🔊 Lire", key=f"tts_{msg.get('id')}", use_container_width=True):
+                with st.spinner("Génération de la voix…"):
+                    data = speak_with_tts(content)
+                if data:
+                    st.session_state[f"audio_{msg.get('id')}"] = data
+                    st.rerun()
+                else:
+                    st.warning("Voix Fish indisponible (pas de clé ou erreur).")
+
+# =====================================
+# AFFICHAGE DES MESSAGES
+# =====================================
+
+for i, m in enumerate(st.session_state.messages):
+    if "id" not in m:
+        m["id"] = i
+    render_message(m)
+
+# =====================================
+# SAISIE
+# =====================================
+
+st.markdown("---")
+
+with st.form(key=f"chat_form_{st.session_state.input_key}", clear_on_submit=True):
+    user_text = st.text_area(
+        "Votre message",
+        placeholder="Écrivez votre message…",
+        height=80,
+        label_visibility="collapsed",
+    )
+    send = st.form_submit_button("Envoyer ➤", use_container_width=True)
+
+# =====================================
+# ENVOI
+# =====================================
+
+if send and user_text.strip():
+    if not OPENROUTER_API_KEY.startswith("sk-or-"):
+        st.error("Configurez OPENROUTER_API_KEY dans les Secrets Streamlit.")
+    else:
+        user_text = user_text.strip()
+        st.session_state.messages.append(
+            {
+                "role": "user",
+                "content": user_text,
+                "id": len(st.session_state.messages),
+            }
+        )
+
+        history = [{"role": "system", "content": SYSTEM_PROMPT}] + [
+            {"role": m["role"], "content": m["content"]}
+            for m in st.session_state.messages[-MAX_HISTORY:]
+        ]
+
+        answer = None
+        with st.spinner("HERVE AI réfléchit…"):
+            try:
+                r = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": "Bearer " + OPENROUTER_API_KEY,
+                        "Content-Type": "application/json",
+                        "X-Title": "HERVE AI VOICE STUDIO",
+                    },
+                    json={
+                        "model": OPENROUTER_MODEL,
+                        "messages": history,
+                        "temperature": 0.7,
+                    },
+                    timeout=90,
+                )
+                if r.status_code != 200:
+                    raise Exception("OpenRouter : " + r.text[:300])
+                data = r.json()
+                answer = data["choices"][0]["message"]["content"]
+            except Exception as e:
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": "❌ Erreur : " + str(e),
+                        "id": len(st.session_state.messages),
+                    }
+                )
+                st.session_state.input_key += 1
+                st.rerun()
+
+        if answer:
+            st.session_state.messages.append(
+                {
+                    "role": "assistant",
+                    "content": answer,
+                    "id": len(st.session_state.messages),
+                }
+            )
+            st.session_state.input_key += 1
+            st.rerun()
